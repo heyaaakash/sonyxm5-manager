@@ -104,12 +104,14 @@ enum SonyXM5Manager {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model: BluetoothManager
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let draft = PanelDraft()
     private var observation: AnyCancellable?
+    private var localClickMonitor: Any?
+    private var globalClickMonitor: Any?
 
     init(demo: Bool) {
         model = BluetoothManager(demo: demo)
@@ -118,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentSize = HeadphonePanel.size
         popover.contentViewController = NSHostingController(rootView: HeadphonePanel(model: model, draft: draft))
         if let button = item.button {
@@ -134,11 +137,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.start()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { model.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        stopClickMonitoring()
+        model.stop()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        stopClickMonitoring()
+    }
 
     @objc private func togglePanel() {
         guard let button = item.button else { return }
-        if popover.isShown { popover.performClose(nil) }
-        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            if popover.isShown { startClickMonitoring() }
+        }
+    }
+
+    private func startClickMonitoring() {
+        stopClickMonitoring()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            self?.popover.performClose(nil)
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            self?.dismissForLocalClick(event)
+            return event
+        }
+    }
+
+    private func dismissForLocalClick(_ event: NSEvent) {
+        guard popover.isShown else { return }
+        if let popoverWindow = popover.contentViewController?.view.window {
+            var window = event.window
+            while let current = window {
+                if current === popoverWindow { return }
+                window = current.parent ?? current.sheetParent
+            }
+        }
+        if event.type == .leftMouseDown, let button = item.button,
+           let window = button.window, event.window === window,
+           button.convert(button.bounds, to: nil).contains(event.locationInWindow) {
+            return // The status item handles its own toggle.
+        }
+        popover.performClose(nil)
+    }
+
+    private func stopClickMonitoring() {
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
+        if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
+        localClickMonitor = nil
+        globalClickMonitor = nil
     }
 }
